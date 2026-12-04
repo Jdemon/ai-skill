@@ -60,7 +60,7 @@ Every diagram submitted for QA review is audited against the following 9 archite
 
 ## 3. Automated Audit Execution
 
-When reviewing any `.drawio` file, run the automated QA linter:
+When reviewing any `.drawio` file, run BOTH automated gates — the static standards linter and the render-accurate collision auditor:
 
 ```bash
 python3 drawio-hla-architect/scripts/qa_verify_hla.py <path_to_file.drawio>
@@ -70,6 +70,12 @@ For strict CI/CD gatekeeping (where warnings fail the build):
 ```bash
 python3 drawio-hla-architect/scripts/qa_verify_hla.py <path_to_file.drawio> --strict
 ```
+
+Then run the render-accurate overlap audit (requires draw.io Desktop CLI). Static clearance rules cannot see the final orthogonal router output, so a diagram can pass the linter yet still render with labels on wires or wires through boxes:
+```bash
+python3 drawio-hla-architect/scripts/audit_overlap_render.py <path_to_file.drawio>
+```
+Required result: `COLLISIONS: 0` (exit 0). Any reported `EDGE-LABEL over NODE`, `LABEL-LABEL`, `EDGE-LABEL over NODE-LABEL`, `EDGE-PATH through NODE`, or `WIRE through LABEL` is a sign-off blocker — report it with the page name, edge id, and the exact remediation (label offset / waypoint corridor) per SKILL.md §2.3.
 
 ---
 
@@ -94,6 +100,10 @@ Through deep analysis of real human diagrams (`Onboard_HLD.drawio.xml`, `SQ1-Mar
    * *Problem:* Drawing return flows straight across middle tiers, creating an illegible spiderweb.
    * *QA Detection:* Edges travelling right-to-left without waypoints in Y < 120px or Y > 800px.
    * *Remediation:* Route through Top Bypass Corridor or Bottom Event Corridor using `<Array as="points">`.
+5. **Labels Sitting on Connector Wires:**
+   * *Problem:* Edge labels centered on vertical wires get struck through by parallel fan wires; long horizontal labels span intermediate boxes. Invisible to XML-only checks because the router moves wires at render time.
+   * *QA Detection:* `audit_overlap_render.py` → `WIRE through LABEL` / `EDGE-LABEL over NODE`.
+   * *Remediation:* Place labels beside vertical wires (offset ≥ half label width + 6px), above/below horizontal wires, and stagger fan labels into distinct Y bands. On vertical edges remember: `y` offset moves the label horizontally, `x` fraction moves it along the wire.
 
 ---
 

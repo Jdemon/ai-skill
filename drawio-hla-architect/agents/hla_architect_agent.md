@@ -161,6 +161,13 @@ When tasked with authoring an HLA diagram, follow this 6-step procedure:
 │ 6. Automated Pre-Flight QA Audit                                       │
 │    Run `scripts/qa_verify_hla.py <output_file>`                        │
 │    Resolve all errors before presenting to the user                    │
+└───────────────────────────────────┬────────────────────────────────────┘
+                                    ▼
+┌────────────────────────────────────────────────────────────────────────┐
+│ 7. Render-Accurate Overlap Gate                                        │
+│    Run `scripts/audit_overlap_render.py <output_file>`                 │
+│    Fix every collision (label offsets / waypoint corridors) until      │
+│    COLLISIONS: 0 — static QA alone cannot see router output            │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
