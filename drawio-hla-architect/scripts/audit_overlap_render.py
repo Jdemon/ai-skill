@@ -303,6 +303,27 @@ def audit_page(svgpath, name, issues, model, model_rects, offset, rendered_rects
         if r[2] > 1500 or r[3] >= 250 or st.startswith('group') or 'fillColor=none' in st or \
            ('strokeColor=none' in st and not st.startswith('text;')):
             big.add(nid)
+    # Geometric CONTAINERS: a vertex whose rect strictly encloses another
+    # component/title is a lane/frame/group/background band, not a box a wire
+    # can "pass through". Exclude it from wire and label checks. This is
+    # containment-based on purpose — dashed styling alone proves nothing
+    # (dashed solid components exist); a band that does NOT enclose components
+    # is still checked, since an opaque rect painted over a wire is a defect.
+    def _encloses(nid, r):
+        for oid in verts:
+            if oid == nid or oid not in model_rects:
+                continue
+            oc = model_rects[oid]
+            if (oc[0] >= r[0] and oc[1] >= r[1] and
+                    oc[0] + oc[2] <= r[0] + r[2] and oc[1] + oc[3] <= r[1] + r[3]):
+                return True
+        return False
+    for nid in list(model_rects):
+        v = model.get(nid, ('', ''))
+        if v[0] != 'vertex':
+            continue
+        if 'umlFrame' in v[1] or _encloses(nid, model_rects[nid]):
+            big.add(nid)
     elabel_verts = {i for i, v in model.items() if i and not i.startswith('_') and
                     v[0] == 'vertex' and 'edgeLabel' in v[1]}
     big |= elabel_verts
