@@ -27,9 +27,10 @@ Semantics handled (learned from real banking HLA/HLD audits):
    label/label and label/name collisions on bold text
  * an edge label IS checked against its own endpoint's name text (only a label
    centered inside its own node body is exempt), catching caption-over-box
- * WIRE through LABEL respects paint order: an opaque labelBackgroundColor
-   plate is drawn above the wire, so a crossing there is not a defect; only
-   transparent labels count, and <=2.5px border grazes are ignored
+ * WIRE through LABEL respects paint order: a strike is suppressed only when
+   the label (opaque labelBackgroundColor plate) is drawn AFTER the wire in
+   document order and therefore covers it; a wire drawn after the label
+   strikes visibly, and transparent labels always count
 
 Requirements: draw.io Desktop CLI (`drawio` on PATH, or --drawio-bin /path/to/drawio).
 Pure stdlib otherwise. Exit code 0 = clean, 1 = collisions found, 2 = export failure.
@@ -52,7 +53,7 @@ NS = {'svg': 'http://www.w3.org/2000/svg', 'xhtml': 'http://www.w3.org/1999/xhtm
 CHAR_W = 0.60          # bold 9-10px Helvetica average glyph width factor
 LABEL_TOL = 6          # px tolerance for estimate-based label checks
 WIRE_NODE_PAD = -2.0   # shrink node box: grazing a border is not a crossing
-WIRE_LABEL_PAD = -2.5  # ignore <=2.5px border grazes; still catch true strikes
+WIRE_LABEL_PAD = -1.0  # shrink label box: a wire on the border is not a strike
 
 
 def parse_transform(t):
@@ -221,7 +222,12 @@ def seg_rect(p1, p2, rect, pad=WIRE_NODE_PAD):
 
 def audit_page(svgpath, name, issues, model, model_rects, offset, rendered_rects):
     cells = walk(ET.parse(svgpath).getroot())
+    # SVG paints in document order: a cell later in walk() is drawn ON TOP of
+    # an earlier one. Record that order so a wire-vs-label crossing can tell
+    # whether the label plate actually covers the wire or the wire strikes it.
+    cell_order = {cid: idx for idx, (cid, _g, _ox, _oy) in enumerate(cells)}
     node_rects = {}
+
     labels = []       # (rect, text, cell_id)
     edge_paths = {}   # cell_id -> [segments]
     for cid, g, ox, oy in cells:
@@ -389,14 +395,18 @@ def audit_page(svgpath, name, issues, model, model_rects, offset, rendered_rects
                 continue
             if lc in elabel_verts and parent_of.get(lc) == cid:
                 continue  # own parent wire
-            # A label with an opaque background renders on its own plate above
-            # the wire (draw.io paints edge labels last), so a wire crossing it
-            # is overpainted, not struck. Only transparent labels are defects.
+            # An opaque background paints a plate over the wire ONLY if the
+            # label is drawn AFTER the wire (higher document order). draw.io
+            # usually emits edge labels last, but not always: a wire can paint
+            # after a plate and then strikes visibly on top of it. So an opaque
+            # label suppresses the strike only when it paints above the wire.
             bg = model.get('_bg_' + lc)
             if bg is None and lc in elabel_verts:
                 bg = model.get('_bg_' + parent_of.get(lc, ''))
-            if bg and bg not in ('none', 'transparent', 'default'):
-                continue
+            label_cell = lc if lc in cell_order else parent_of.get(lc, lc)
+            if bg and bg not in ('none', 'transparent', 'default') and \
+               cell_order.get(label_cell, -1) > cell_order.get(cid, -1):
+                continue  # plate painted above this wire -> wire is hidden
             for a, b in segs:
                 if seg_rect(a, b, r, pad=WIRE_LABEL_PAD):
                     issues.append(f"[{name}] WIRE through LABEL: edge {cid} strikes '{txt[:40]}' (label of {lc})")
