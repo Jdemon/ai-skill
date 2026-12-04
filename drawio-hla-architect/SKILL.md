@@ -118,7 +118,7 @@ python3 scripts/audit_overlap_render.py diagram.drawio --pages 1,3,5
 | :--- | :--- | :--- |
 | `EDGE-LABEL over NODE` | Edge label box sits on another component | Move label along path (`x` fraction) or offset (`mxPoint x/y as="offset"`) into a clear band |
 | `LABEL-LABEL` | Two edge labels overlap | Stagger labels into different Y bands or shift along their wires |
-| `EDGE-LABEL over NODE-LABEL` | Edge label covers a component's name text | Same as above; keep ≥6px clear of name bands |
+| `EDGE-LABEL over NODE-LABEL` | Edge label covers a component's name text — **including its own endpoint's name** (the "line label overlaps component label" defect) | Nudge the label off the name band (`ly`) or along the wire (`lx`); keep ≥6px clear of every name band, own endpoints included |
 | `EDGE-PATH through NODE` | Wire cuts through an unrelated box | Add orthogonal waypoints routing through a corridor between lanes/rows |
 | `WIRE through LABEL` | Wire strikes through another edge's label text | Move the label off the wire corridor (labels beside vertical wires, above/below horizontal wires) |
 
@@ -132,6 +132,14 @@ python3 scripts/audit_overlap_render.py diagram.drawio --pages 1,3,5
 6. **mxGraph edge-label geometry gotcha:** on a *vertical* edge, the `y` offset moves the label **perpendicular (horizontally)** and the `x` fraction moves it **along the wire (vertically)** — the opposite of horizontal edges. Sign of the perpendicular offset depends on edge direction; verify with a render export after changing it.
 
 **Auditor semantics (false-positive exclusions):** swimlanes, group containers, sequence lifelines (boxes ≥250px tall), strokeless/fill-none backgrounds, `edgeLabel` vertices (a label's own wire and its parent edge's wire never count as strikes), dashed arrowless separators, legend sample arrows, text-only annotations, and node text centered inside its own box. Compressed pages are skipped with a warning — decompress them in draw.io first.
+
+**Measurement semantics that make the gate trustworthy:**
+
+* **Exact label boxes, not estimates.** draw.io emits each label as `<switch><foreignObject/><image .../></switch>`; the `<image>` fallback carries the *exact* text bounding box. `rect_from_switch()` uses it and only falls back to the `CHAR_W` character-count estimate when the image is absent. Estimating width from character count underestimates bold 9px text by 10–25%, which silently hides real label/label and label/name collisions.
+* **An edge label is checked against its own endpoint's name text.** Skipping all of a label's own endpoint nodes hides the most common defect in hand-authored diagrams: the flow caption drawn on top of the box it leaves from. Only the *node body* exemption survives (a label centered inside its own node body is legitimate).
+* **Paint order decides `WIRE through LABEL`.** draw.io paints edge labels after wires, and an opaque `labelBackgroundColor` plate overpaints the wire beneath it. A wire crossing an opaque label is therefore invisible, not a defect; only transparent labels can be struck through. The check reads `labelBackgroundColor` per edge and skips opaque plates, and ignores ≤2.5px border grazes (`WIRE_LABEL_PAD`), which are anti-aliasing, not strikes.
+* **Escalate a reported collision to clearance, never to tolerance.** If the gate flags two adjacent labels as touching, move them apart (`ly`) — do not widen `LABEL-LABEL` tolerance, or the gate stops catching genuine overlaps.
+
 ### 3. Zero Orphan Nodes & Strict Topological Edge Anchoring
 
 * Every microservice placed on an HLA diagram **MUST have complete incoming and outgoing connectivity**.

@@ -22,8 +22,14 @@ Semantics handled (learned from real banking HLA/HLD audits):
   * swimlanes, group containers, sequence lifelines (tall boxes), strokeless
     backgrounds, dashed arrowless separators and legend sample arrows are excluded
   * node text centered INSIDE its own box is clamped to the box (no phantom overflow)
-  * multiline labels: width estimated from the longest LINE, wrapped notes capped
-    at their div width; bold 9-10px text uses 0.60*fs per character
+ * label boxes from the draw.io <switch> <image> fallback (EXACT text bounds);
+   the CHAR_W character-count estimate is fallback only -- it hides real
+   label/label and label/name collisions on bold text
+ * an edge label IS checked against its own endpoint's name text (only a label
+   centered inside its own node body is exempt), catching caption-over-box
+ * WIRE through LABEL respects paint order: an opaque labelBackgroundColor
+   plate is drawn above the wire, so a crossing there is not a defect; only
+   transparent labels count, and <=2.5px border grazes are ignored
 
 Requirements: draw.io Desktop CLI (`drawio` on PATH, or --drawio-bin /path/to/drawio).
 Pure stdlib otherwise. Exit code 0 = clean, 1 = collisions found, 2 = export failure.
@@ -46,7 +52,7 @@ NS = {'svg': 'http://www.w3.org/2000/svg', 'xhtml': 'http://www.w3.org/1999/xhtm
 CHAR_W = 0.60          # bold 9-10px Helvetica average glyph width factor
 LABEL_TOL = 6          # px tolerance for estimate-based label checks
 WIRE_NODE_PAD = -2.0   # shrink node box: grazing a border is not a crossing
-WIRE_LABEL_PAD = -1.0  # shrink label box slightly for wire strikes
+WIRE_LABEL_PAD = -2.5  # ignore <=2.5px border grazes; still catch true strikes
 
 
 def parse_transform(t):
@@ -92,8 +98,34 @@ def get_text(el):
     return re.sub(r' ?\n ?', '\n', ' '.join(parts)).strip()
 
 
+def rect_from_switch(sw, ox, oy):
+    """Exact rendered label box from a draw.io label <switch>.
+
+    draw.io emits <foreignObject> (live HTML) followed by <image> (a raster
+    fallback of the same text) inside one <switch>. The image carries the
+    EXACT text bounding box, so it beats any character-count estimate: bold
+    9px text differs from 0.60*fs per char by 10-25% in width, enough to hide
+    a real label/label collision. Falls back to rect_from_fo.
+    """
+    fo = sw.find('svg:foreignObject', NS)
+    if fo is None:
+        return None
+    if not get_text(fo):
+        return None
+    im = sw.find('svg:image', NS)
+    if im is not None:
+        try:
+            w = float(im.get('width', 0)); h = float(im.get('height', 0))
+            if w > 1 and h > 1:
+                return (float(im.get('x', 0)) + ox, float(im.get('y', 0)) + oy, w, h)
+        except ValueError:
+            pass
+    return rect_from_fo(fo, ox, oy)
+
+
 def rect_from_fo(fo, ox, oy):
     """Estimate a rendered label box from its foreignObject div.
+
 
     draw.io emits: outer div width/height 1px, padding-top=Y margin-left=X = label
     CENTER (or LEFT edge when justify-content is unsafe flex-start); inner div
@@ -214,12 +246,10 @@ def audit_page(svgpath, name, issues, model, model_rects, offset, rendered_rects
                 segs = path_segments(sub.get('d', ''))
                 segs = [((a[0] + ox, a[1] + oy), (b[0] + ox, b[1] + oy)) for a, b in segs]
                 edge_paths.setdefault(cid, []).extend(segs)
-            elif tag == 'foreignObject':
-                txt = get_text(sub)
-                if txt:
-                    r = rect_from_fo(sub, ox, oy)
-                    if r:
-                        labels.append((r, txt, cid))
+            elif tag == 'switch':
+                r = rect_from_switch(sub, ox, oy)
+                if r:
+                    labels.append((r, get_text(sub.find('svg:foreignObject', NS)), cid))
     # model rects are authoritative for path-rendered pods; shift by crop offset.
     # A svg <rect> whose SIZE differs from the model box is the label BACKGROUND band
     # (crop offset is pure translation, so a true body always size-matches). Keep the
@@ -300,9 +330,13 @@ def audit_page(svgpath, name, issues, model, model_rects, offset, rendered_rects
                 issues.append(f"[{name}] LABEL-LABEL: '{edge_labels[i][1][:35]}' vs '{edge_labels[j][1][:35]}'")
     # 3. edge label vs node name-label
     for r, txt, c in edge_labels:
-        eps = label_endpoints(c)
         for nr, ntxt, nc in node_labels:
-            if nc in eps or nc in big:
+            # An edge label next to its own endpoint's box can still cover that
+            # node's NAME text (the common "line label over component label"
+            # defect), so own endpoints are NOT exempt here: the node's own name
+            # cell is exempted below when the label center sits inside the node
+            # body, and every other name cell is always checked.
+            if nc in big:
                 continue
             nr0 = node_rects.get(nc)
             if nr0:
@@ -355,6 +389,14 @@ def audit_page(svgpath, name, issues, model, model_rects, offset, rendered_rects
                 continue
             if lc in elabel_verts and parent_of.get(lc) == cid:
                 continue  # own parent wire
+            # A label with an opaque background renders on its own plate above
+            # the wire (draw.io paints edge labels last), so a wire crossing it
+            # is overpainted, not struck. Only transparent labels are defects.
+            bg = model.get('_bg_' + lc)
+            if bg is None and lc in elabel_verts:
+                bg = model.get('_bg_' + parent_of.get(lc, ''))
+            if bg and bg not in ('none', 'transparent', 'default'):
+                continue
             for a, b in segs:
                 if seg_rect(a, b, r, pad=WIRE_LABEL_PAD):
                     issues.append(f"[{name}] WIRE through LABEL: edge {cid} strikes '{txt[:40]}' (label of {lc})")
@@ -382,6 +424,8 @@ def parse_model(drawio_path):
                 model['_endpoints_' + cid] = {c.get('source'), c.get('target')}
                 model['_src_' + cid] = c.get('source')
                 model['_tgt_' + cid] = c.get('target')
+                mbg = re.search(r'labelBackgroundColor=([^;"]+)', c.get('style', ''))
+                model['_bg_' + cid] = mbg.group(1) if mbg else None
             if kind == 'vertex':
                 g = c.find('mxGeometry')
                 if g is not None and g.get('width'):
