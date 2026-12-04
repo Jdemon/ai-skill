@@ -221,12 +221,14 @@ def audit_page(svgpath, name, issues, model, model_rects, offset, rendered_rects
                     if r:
                         labels.append((r, txt, cid))
     # model rects are authoritative for path-rendered pods; shift by crop offset.
-    # A short svg <rect> (h < 20px) under a taller model box is the label BACKGROUND
-    # band, not the body — keep the model body so wire/label checks see the full pod.
+    # A svg <rect> whose SIZE differs from the model box is the label BACKGROUND band
+    # (crop offset is pure translation, so a true body always size-matches). Keep the
+    # model body so wire/label checks see the full pod/icon, not just its name strip.
     for nid, r in model_rects.items():
         mr = (r[0] + offset[0], r[1] + offset[1], r[2], r[3])
         cur = node_rects.get(nid)
-        if cur is None or (cur[3] < 20 and mr[3] >= 20 and nid not in rendered_rects):
+        if cur is None or (nid not in rendered_rects and
+                           (abs(cur[2] - mr[2]) > 2 or abs(cur[3] - mr[3]) > 2)):
             node_rects[nid] = mr
     # exact rendered rects win (scaled/moved groups defeat a single crop offset)
     for nid, r in rendered_rects.items():
@@ -329,7 +331,7 @@ def audit_page(svgpath, name, issues, model, model_rects, offset, rendered_rects
             if nid in eps:
                 continue
             sp = parent_of.get(model.get('_src_' + cid, ''), '')
-            if sp and parent_of.get(nid, '') == sp:
+            if sp and sp != '1' and parent_of.get(nid, '') == sp:
                 continue  # wire exits over its own group background
             npar = parent_of.get(nid, '')
             if npar and npar in big:

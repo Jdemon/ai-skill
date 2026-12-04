@@ -95,7 +95,7 @@ Real-world banking HLA/HLD audits showed that diagrams passing all static cleara
 * Edge labels anchor to a fraction of the **final routed path**, not the straight source→target line.
 * draw.io SVG export crops the canvas, shifting all coordinates by a page-specific offset.
 * Kubernetes pods and image icons render as `<path>`/`<use>`, not `<rect>` — model geometry is the only source for their bodies.
-* A pod's name-label background renders as a small `<rect>` that must not be mistaken for the pod body.
+* A pod's name-label background renders as a `<rect>` whose **size differs from the model box** (crop offset is pure translation, so a true body always size-matches). The auditor keeps the model body whenever sizes mismatch — this catches wires striking multi-line DB/Redis icons whose label band is taller than 20px.
 
 **Workflow (run after every layout change):**
 
