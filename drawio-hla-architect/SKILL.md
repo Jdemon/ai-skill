@@ -67,6 +67,8 @@ To prevent text obscuration, title collisions, and crowded components across any
 * **Horizontal Clearance before Adjacent Tiers ($\Delta x \ge 20\text{--}25\text{px}$):** An outer container's right boundary (`x + width`) must strictly terminate before adjacent independent swimlanes. For example, if the container ends at `x = 1790`, the next lane (e.g. `lane_ext`) must start at `x = 1820` (providing a clean 30px whitespace gap).
 * **Component-to-Component Clearance ($\Delta x \ge 40\text{px}, \Delta y \ge 50\text{px}$):** Microservices, database cylinders, and note callouts must never overlap each other. Maintain at least 40px horizontal spacing and 50px vertical spacing between adjacent nodes.
 * **Edge Label Clearance:** Flow sequence labels on edges must have sufficient offset (`dy = -12` or `dy = 12`) and must not collide with pod borders or database cylinders.
+* **Render-Accurate Collision Gate (MANDATORY):** Static geometry rules cannot see the final orthogonal router output (jetty offsets, arc jumps, label anchoring, export cropping). After `qa_verify_hla.py` passes, run `scripts/audit_overlap_render.py` to audit the **rendered SVG** of every page for six collision classes: edge-label over node, label over label, edge-label over node name-text, wire through unrelated node, **wire striking through another edge's label**, and **`NODE-NODE` component-over-component**. Exit code 0 (zero collisions) is required before sign-off. See §2.3.
+
 
 ### 2.2. Horizontal Swimlane Centering Rule (Single vs Multi-Microservice)
 When a swimlane contains only one microservice (or component) on a given track/row, it **MUST be horizontally centered** within that swimlane:
@@ -84,6 +86,61 @@ For standard 7-swimlanes (widths: client=240, gw=180, bff=220, orch=260, core=48
 > [!TIP]
 > **Automated Centering via Builder:**
 > In `HLADiagramBuilder`, simply pass `lane="lane_id"` (e.g. `builder.add_pod("node_bff", "bff-mobile-payment", "enhanced", lane="lane_bff", y=220)`), or use `builder.get_lane_center_x(lane_id, width)` and `builder.get_lane_col_x(lane_id, col, total_cols, width)` for multi-column tracks.
+
+### 2.3. Render-Accurate Anti-Overlap Audit (`audit_overlap_render.py`)
+
+Real-world banking HLA/HLD audits showed that diagrams passing all static clearance rules still render with labels sitting on connector wires and wires cutting through unrelated boxes. The root causes are invisible to XML-only linting:
+
+* mxGraph's orthogonal router adds jetty offsets and re-routes around obstacles at render time.
+* Edge labels anchor to a fraction of the **final routed path**, not the straight source→target line.
+* draw.io SVG export crops the canvas, shifting all coordinates by a page-specific offset.
+* Kubernetes pods and image icons render as `<path>`/`<use>`, not `<rect>` — model geometry is the only source for their bodies.
+* A pod's name-label background renders as a `<rect>` whose **size differs from the model box** (crop offset is pure translation, so a true body always size-matches). The auditor keeps the model body whenever sizes mismatch — this catches wires striking multi-line DB/Redis icons whose label band is taller than 20px.
+
+**Workflow (run after every layout change):**
+
+```bash
+# 1. Static standards audit (structure, colors, anchoring, orphans)
+python3 scripts/qa_verify_hla.py diagram.drawio --strict
+
+# 2. Render-accurate collision audit (requires draw.io Desktop CLI on PATH)
+python3 scripts/audit_overlap_render.py diagram.drawio
+#    -> AUDITED n page(s) | COLLISIONS: 0   (exit 0 = clean, 1 = collisions, 2 = export failure)
+
+# Optional: keep SVG exports for visual inspection, or audit specific pages
+python3 scripts/audit_overlap_render.py diagram.drawio --svg-dir /tmp/out --keep-svg
+python3 scripts/audit_overlap_render.py diagram.drawio --pages 1,3,5
+```
+
+**Collision classes reported:**
+
+| Class | Meaning | Typical fix |
+| :--- | :--- | :--- |
+| `EDGE-LABEL over NODE` | Edge label box sits on another component | Move label along path (`x` fraction) or offset (`mxPoint x/y as="offset"`) into a clear band |
+| `LABEL-LABEL` | Two edge labels overlap | Stagger labels into different Y bands or shift along their wires |
+| `EDGE-LABEL over NODE-LABEL` | Edge label covers a component's name text — **including its own endpoint's name** (the "line label overlaps component label" defect) | Nudge the label off the name band (`ly`) or along the wire (`lx`); keep ≥6px clear of every name band, own endpoints included |
+| `EDGE-PATH through NODE` | Wire cuts through an unrelated box | Add orthogonal waypoints routing through a corridor between lanes/rows |
+| `WIRE through LABEL` | Wire strikes through another edge's label text | Move the label off the wire corridor (labels beside vertical wires, above/below horizontal wires) |
+| `NODE-NODE` | Two components' bodies overlap each other (pod/pod, pod/note, DB/note, ext/icon) | Space them apart (≥40px horizontal, ≥50px vertical); the model body is used, so pod/icon overlaps are real even when their name bands look clear |
+
+**Layout rules that prevent collisions by construction:**
+
+1. **Corridors:** route long vertical wires in the gaps *between* swimlanes (e.g. x=760/1000/1100 between standard lanes), never through a lane's component column. Route horizontal wires below the pod name-label band (`pod_y + 44..60`) or above note boxes.
+2. **Label placement on vertical wires:** put the label *beside* the wire (horizontal offset ≥ half the label width + 6px), never centered on it — parallel fan wires 5px apart will strike through centered labels.
+3. **Label placement on horizontal wires:** put the label above (`y=-12`) or below (`y=+14`) the wire, and check the full label width against every box it spans.
+4. **Short gaps (client→gateway):** when the gap is narrower than the label, lift the label fully above both boxes (`y=-32` or more) instead of centering it in the gap.
+5. **Fan-out edges (adapter→external):** route over the row top with explicit waypoints; stagger each label into its own Y band.
+6. **mxGraph edge-label geometry gotcha:** on a *vertical* edge, the `y` offset moves the label **perpendicular (horizontally)** and the `x` fraction moves it **along the wire (vertically)** — the opposite of horizontal edges. Sign of the perpendicular offset depends on edge direction; verify with a render export after changing it.
+
+**Auditor semantics (false-positive exclusions):** swimlanes, group containers, sequence lifelines (boxes ≥250px tall), strokeless/fill-none backgrounds, `edgeLabel` vertices (a label's own wire and its parent edge's wire never count as strikes), dashed arrowless separators, legend sample arrows, text-only annotations, and node text centered inside its own box. Compressed pages are skipped with a warning — decompress them in draw.io first.
+
+**Measurement semantics that make the gate trustworthy:**
+
+* **Exact label boxes, not estimates.** draw.io emits each label as `<switch><foreignObject/><image .../></switch>`; the `<image>` fallback carries the *exact* text bounding box. `rect_from_switch()` uses it and only falls back to the `CHAR_W` character-count estimate when the image is absent. Estimating width from character count underestimates bold 9px text by 10–25%, which silently hides real label/label and label/name collisions.
+* **An edge label is checked against its own endpoint's name text.** Skipping all of a label's own endpoint nodes hides the most common defect in hand-authored diagrams: the flow caption drawn on top of the box it leaves from. Only the *node body* exemption survives (a label centered inside its own node body is legitimate).
+* **Paint order decides `WIRE through LABEL`.** SVG paints in document order, so a wire that appears *after* a label in the export is drawn **on top of** that label and strikes it visibly; a wire drawn *before* the label is covered by the label's plate. draw.io usually emits edge labels last, but not always — never assume it. The check compares the wire cell's order against the label cell's order from `walk()`, and suppresses a strike only when an opaque `labelBackgroundColor` plate paints **above** the wire. Transparent labels are always checked. Border grazes up to `WIRE_LABEL_PAD` (−1px) are ignored, but a real strike is never waved through on background colour alone.
+* **`NODE-NODE` uses the model body, not the rendered name band.** A pod/icon's SVG `<rect>` is its name-label strip, so two bodies can overlap while their strips look clear, or a wide note can cover a small icon entirely. The class tests the authoritative model rect for every non-container vertex (pods, icons, DBs, notes, screens, ext boxes), ignoring lanes/containers/text-only cells, and only fires when the boxes overlap by **more than 2px on both axes** (`NODE_NODE_PAD`) — so sharing an edge is not a defect.
+* **Escalate a reported collision to clearance, never to tolerance.** If the gate flags two adjacent labels as touching, move them apart (`ly`) — do not widen `LABEL-LABEL` tolerance, or the gate stops catching genuine overlaps.
 
 ### 3. Zero Orphan Nodes & Strict Topological Edge Anchoring
 
@@ -249,6 +306,14 @@ python3 scripts/qa_verify_hla.py <path_to_diagram.drawio>
 python3 scripts/qa_verify_hla.py <path_to_diagram.drawio> --strict
 ```
 
+### 3. Render-Accurate Overlap Auditor: `scripts/audit_overlap_render.py`
+Exports every page to SVG via the draw.io Desktop CLI and audits the **rendered** geometry for six collision classes (edge-label over node, label over label, edge-label over node name-text, wire through unrelated node, wire through another edge's label, and component-over-component `NODE-NODE`). Complements the static linter: run it after `qa_verify_hla.py` passes, before sign-off. Full semantics and layout rules in §2.3.
+
+```bash
+python3 scripts/audit_overlap_render.py <path_to_diagram.drawio>
+# exit 0 = zero collisions; 1 = collisions listed; 2 = export/CLI failure
+```
+
 ---
 
 ## 📋 Pre-Flight Architecture Sign-Off Checklist
@@ -262,7 +327,7 @@ Before delivering any `.drawio` diagram to project stakeholders, verify:
   - Outer grouping box starts at `y = 25`, child swimlanes at `y = 80` (55px header clearance).
   - All microservices, pods, and database icons start at `y >= 120` (minimum 40px clearance below swimlane header).
   - Horizontal margin $\ge 25\text{px}$ before adjacent external lanes.
-  - Pods/databases do not overlap each other ($\ge 40\text{px}$ horizontal, $\ge 50\text{px}$ vertical).
+  - Pods/databases/**notes, screens and external boxes** do not overlap each other ($\ge 40\text{px}$ horizontal, $\ge 50\text{px}$ vertical). `qa_verify_hla.py` Rule 2.1 checks every top-level component, not just pods/icons.
 - [ ] **STD Connection Stroke Colors:**
   - New = `#03CCFF` (strokeWidth=2)
   - Enhanced = `#92D14F` (strokeWidth=2)
@@ -277,3 +342,4 @@ Before delivering any `.drawio` diagram to project stakeholders, verify:
 - [ ] **Arc Jumps:** All crossing lines declare `jumpStyle=arc;jumpSize=6;`.
 - [ ] **Kafka Topics:** Topic names match standard convention with animated dashed lines.
 - [ ] **Automated QA Passed:** Ran `python3 scripts/qa_verify_hla.py <file>.drawio --strict` and received `STATUS: PASSED (0 errors)`.
+- [ ] **Render Overlap Gate Passed:** Ran `python3 scripts/audit_overlap_render.py <file>.drawio` and received `COLLISIONS: 0` (exit 0) on every editable page.
