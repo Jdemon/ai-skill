@@ -54,6 +54,7 @@ CHAR_W = 0.60          # bold 9-10px Helvetica average glyph width factor
 LABEL_TOL = 6          # px tolerance for estimate-based label checks
 WIRE_NODE_PAD = -2.0   # shrink node box: grazing a border is not a crossing
 WIRE_LABEL_PAD = -1.0  # shrink label box: a wire on the border is not a strike
+NODE_NODE_PAD = 2.0    # two components must overlap by >2px on BOTH axes to count
 
 
 def parse_transform(t):
@@ -432,6 +433,21 @@ def audit_page(svgpath, name, issues, model, model_rects, offset, rendered_rects
                 if seg_rect(a, b, r, pad=WIRE_LABEL_PAD):
                     issues.append(f"[{name}] WIRE through LABEL: edge {cid} strikes '{txt[:40]}' (label of {lc})")
                     break
+    # 6. node vs unrelated node: two real components overlapping each other.
+    # Geometry-only linting misses this for pods/icons because their rendered
+    # <rect> is the name band, not the body; the render model carries the true
+    # body. Containers/lanes/text-only cells are already in `big`, so only
+    # genuine component-vs-component collisions remain here.
+    nv = [n for n in verts if n in node_rects and n not in big]
+    for i in range(len(nv)):
+        a = nv[i]; ra = node_rects[a]
+        for j in range(i + 1, len(nv)):
+            b = nv[j]; rb = node_rects[b]
+            ox = min(ra[0] + ra[2], rb[0] + rb[2]) - max(ra[0], rb[0])
+            oy = min(ra[1] + ra[3], rb[1] + rb[3]) - max(ra[1], rb[1])
+            if ox > NODE_NODE_PAD and oy > NODE_NODE_PAD:
+                issues.append(f"[{name}] NODE-NODE: {a} overlaps {b} by {ox:.0f}x{oy:.0f}px")
+
 
 
 def parse_model(drawio_path):

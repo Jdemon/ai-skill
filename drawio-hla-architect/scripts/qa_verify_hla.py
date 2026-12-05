@@ -163,6 +163,23 @@ def run_qa_audit(file_path, strict=False):
             scores["warnings"] += 1
 
         # Rule 2.1: Swimlane & Bounding Box Geometry Overlap Check
+        # Every top-level component counts, not just pods/DB/icons: notes, client
+        # screens and external boxes are laid out by hand and collide just as
+        # easily (a 300px-wide note silently covering a Kafka icon, for example).
+        # Lanes/containers are excluded because they legitimately enclose children;
+        # text-only cells are excluded because annotation rides on its target.
+        all_nodes = {**pods, **databases, **image_icons, **notes}
+        for c in cells:
+            cid = c.get("id")
+            style = c.get("style", "")
+            if cid in all_nodes or c.get("vertex") != "1" or c.get("parent") != "1":
+                continue
+            if c.find("mxGeometry") is None:
+                continue
+            if "swimlane" in style or "edgeLabel" in style or style.startswith("text;") \
+                    or cid.startswith(("lane_", "box_")) or "container" in cid.lower():
+                continue
+            all_nodes[cid] = c
         geometry_errors = []
         for s in swimlanes:
             s_geo = s.find("mxGeometry")
@@ -203,7 +220,6 @@ def run_qa_audit(file_path, strict=False):
                             )
 
         # 3) Check swimlane header clearance against child components
-        all_nodes = {**pods, **databases, **image_icons}
         for nid, ncell in all_nodes.items():
             n_geo = ncell.find("mxGeometry")
             if n_geo is None:

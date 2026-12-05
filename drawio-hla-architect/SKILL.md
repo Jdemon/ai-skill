@@ -67,7 +67,7 @@ To prevent text obscuration, title collisions, and crowded components across any
 * **Horizontal Clearance before Adjacent Tiers ($\Delta x \ge 20\text{--}25\text{px}$):** An outer container's right boundary (`x + width`) must strictly terminate before adjacent independent swimlanes. For example, if the container ends at `x = 1790`, the next lane (e.g. `lane_ext`) must start at `x = 1820` (providing a clean 30px whitespace gap).
 * **Component-to-Component Clearance ($\Delta x \ge 40\text{px}, \Delta y \ge 50\text{px}$):** Microservices, database cylinders, and note callouts must never overlap each other. Maintain at least 40px horizontal spacing and 50px vertical spacing between adjacent nodes.
 * **Edge Label Clearance:** Flow sequence labels on edges must have sufficient offset (`dy = -12` or `dy = 12`) and must not collide with pod borders or database cylinders.
-* **Render-Accurate Collision Gate (MANDATORY):** Static geometry rules cannot see the final orthogonal router output (jetty offsets, arc jumps, label anchoring, export cropping). After `qa_verify_hla.py` passes, run `scripts/audit_overlap_render.py` to audit the **rendered SVG** of every page for five collision classes: edge-label over node, label over label, edge-label over node name-text, wire through unrelated node, and **wire striking through another edge's label**. Exit code 0 (zero collisions) is required before sign-off. See §2.3.
+* **Render-Accurate Collision Gate (MANDATORY):** Static geometry rules cannot see the final orthogonal router output (jetty offsets, arc jumps, label anchoring, export cropping). After `qa_verify_hla.py` passes, run `scripts/audit_overlap_render.py` to audit the **rendered SVG** of every page for six collision classes: edge-label over node, label over label, edge-label over node name-text, wire through unrelated node, **wire striking through another edge's label**, and **`NODE-NODE` component-over-component**. Exit code 0 (zero collisions) is required before sign-off. See §2.3.
 
 
 ### 2.2. Horizontal Swimlane Centering Rule (Single vs Multi-Microservice)
@@ -121,6 +121,7 @@ python3 scripts/audit_overlap_render.py diagram.drawio --pages 1,3,5
 | `EDGE-LABEL over NODE-LABEL` | Edge label covers a component's name text — **including its own endpoint's name** (the "line label overlaps component label" defect) | Nudge the label off the name band (`ly`) or along the wire (`lx`); keep ≥6px clear of every name band, own endpoints included |
 | `EDGE-PATH through NODE` | Wire cuts through an unrelated box | Add orthogonal waypoints routing through a corridor between lanes/rows |
 | `WIRE through LABEL` | Wire strikes through another edge's label text | Move the label off the wire corridor (labels beside vertical wires, above/below horizontal wires) |
+| `NODE-NODE` | Two components' bodies overlap each other (pod/pod, pod/note, DB/note, ext/icon) | Space them apart (≥40px horizontal, ≥50px vertical); the model body is used, so pod/icon overlaps are real even when their name bands look clear |
 
 **Layout rules that prevent collisions by construction:**
 
@@ -138,6 +139,7 @@ python3 scripts/audit_overlap_render.py diagram.drawio --pages 1,3,5
 * **Exact label boxes, not estimates.** draw.io emits each label as `<switch><foreignObject/><image .../></switch>`; the `<image>` fallback carries the *exact* text bounding box. `rect_from_switch()` uses it and only falls back to the `CHAR_W` character-count estimate when the image is absent. Estimating width from character count underestimates bold 9px text by 10–25%, which silently hides real label/label and label/name collisions.
 * **An edge label is checked against its own endpoint's name text.** Skipping all of a label's own endpoint nodes hides the most common defect in hand-authored diagrams: the flow caption drawn on top of the box it leaves from. Only the *node body* exemption survives (a label centered inside its own node body is legitimate).
 * **Paint order decides `WIRE through LABEL`.** SVG paints in document order, so a wire that appears *after* a label in the export is drawn **on top of** that label and strikes it visibly; a wire drawn *before* the label is covered by the label's plate. draw.io usually emits edge labels last, but not always — never assume it. The check compares the wire cell's order against the label cell's order from `walk()`, and suppresses a strike only when an opaque `labelBackgroundColor` plate paints **above** the wire. Transparent labels are always checked. Border grazes up to `WIRE_LABEL_PAD` (−1px) are ignored, but a real strike is never waved through on background colour alone.
+* **`NODE-NODE` uses the model body, not the rendered name band.** A pod/icon's SVG `<rect>` is its name-label strip, so two bodies can overlap while their strips look clear, or a wide note can cover a small icon entirely. The class tests the authoritative model rect for every non-container vertex (pods, icons, DBs, notes, screens, ext boxes), ignoring lanes/containers/text-only cells, and only fires when the boxes overlap by **more than 2px on both axes** (`NODE_NODE_PAD`) — so sharing an edge is not a defect.
 * **Escalate a reported collision to clearance, never to tolerance.** If the gate flags two adjacent labels as touching, move them apart (`ly`) — do not widen `LABEL-LABEL` tolerance, or the gate stops catching genuine overlaps.
 
 ### 3. Zero Orphan Nodes & Strict Topological Edge Anchoring
@@ -305,7 +307,7 @@ python3 scripts/qa_verify_hla.py <path_to_diagram.drawio> --strict
 ```
 
 ### 3. Render-Accurate Overlap Auditor: `scripts/audit_overlap_render.py`
-Exports every page to SVG via the draw.io Desktop CLI and audits the **rendered** geometry for five collision classes (edge-label over node, label over label, edge-label over node name-text, wire through unrelated node, wire through another edge's label). Complements the static linter: run it after `qa_verify_hla.py` passes, before sign-off. Full semantics and layout rules in §2.3.
+Exports every page to SVG via the draw.io Desktop CLI and audits the **rendered** geometry for six collision classes (edge-label over node, label over label, edge-label over node name-text, wire through unrelated node, wire through another edge's label, and component-over-component `NODE-NODE`). Complements the static linter: run it after `qa_verify_hla.py` passes, before sign-off. Full semantics and layout rules in §2.3.
 
 ```bash
 python3 scripts/audit_overlap_render.py <path_to_diagram.drawio>
@@ -325,7 +327,7 @@ Before delivering any `.drawio` diagram to project stakeholders, verify:
   - Outer grouping box starts at `y = 25`, child swimlanes at `y = 80` (55px header clearance).
   - All microservices, pods, and database icons start at `y >= 120` (minimum 40px clearance below swimlane header).
   - Horizontal margin $\ge 25\text{px}$ before adjacent external lanes.
-  - Pods/databases do not overlap each other ($\ge 40\text{px}$ horizontal, $\ge 50\text{px}$ vertical).
+  - Pods/databases/**notes, screens and external boxes** do not overlap each other ($\ge 40\text{px}$ horizontal, $\ge 50\text{px}$ vertical). `qa_verify_hla.py` Rule 2.1 checks every top-level component, not just pods/icons.
 - [ ] **STD Connection Stroke Colors:**
   - New = `#03CCFF` (strokeWidth=2)
   - Enhanced = `#92D14F` (strokeWidth=2)
